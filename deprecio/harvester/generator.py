@@ -1,7 +1,9 @@
 """Realistic Secondary Market Listing and Snapshot Generator for Avito."""
 
 import json
+import os
 import random
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from typing import List, Optional
@@ -180,8 +182,18 @@ class SnapshotGenerator:
         file_path = save_dir / f"{device.model_id}.json"
 
         data = [item.model_dump(mode="json") for item in listings]
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{device.model_id}.", suffix=".tmp", dir=save_dir
+        )
+        temporary_path = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary_path, file_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
         return file_path
 

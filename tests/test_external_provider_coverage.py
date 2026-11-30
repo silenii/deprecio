@@ -250,6 +250,10 @@ def test_cached_provider_direct_database_lookup(tmp_path):
 async def test_cached_provider_market_stats_falls_back_to_snapshot(monkeypatch, tmp_path, sample_device):
     (tmp_path / "catalog.json").write_text("[]", encoding="utf-8")
     provider = CachedSpecsProvider(cache_dir=tmp_path / "cache", catalog_file=tmp_path / "catalog.json")
+    monkeypatch.setattr(
+        "deprecio.harvester.generator.SnapshotGenerator.is_snapshot_fresh",
+        lambda *args, **kwargs: True,
+    )
     provider._market_stats_cache[sample_device.model_id] = {"cached": True}
     assert await provider.get_market_stats(sample_device) == {"cached": True}
 

@@ -16,6 +16,7 @@ from deprecio.api.routes.analytics import _device_response
 from deprecio.reports import ReportService
 from deprecio.catalog_import import import_catalog
 from deprecio.harvester import MarketAggregator
+from deprecio.harvester.avito_csv import import_avito_csv as import_avito_csv_file
 from deprecio.price_history.repository import SQLitePriceHistoryRepository
 from deprecio.store_offers import SQLiteStoreOfferRepository
 from deprecio.production import backup_databases, metrics
@@ -274,6 +275,20 @@ def harvest_all(
     typer.echo(f"Обработано: {processed}, пропущено: {skipped}, ошибок: {errors}")
     if errors:
         raise typer.Exit(code=1)
+
+
+@app.command("import-avito-csv")
+def import_avito_csv(
+    input_path: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """Import active Avito listings from a validated CSV snapshot."""
+    try:
+        result = import_avito_csv_file(input_path, CachedSpecsProvider(), dry_run=dry_run)
+    except ValueError as exc:
+        typer.echo(f"Ошибка импорта: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 @app.command("report-export")

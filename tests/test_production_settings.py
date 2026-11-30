@@ -1,7 +1,6 @@
 """Tests for production settings, logging configuration, and health check endpoint."""
 
 import logging
-import os
 import sqlite3
 
 import pytest
@@ -93,7 +92,6 @@ def test_setup_logging_plain(monkeypatch, tmp_path):
 
 def test_setup_logging_json_format(monkeypatch):
     """setup_logging with json format should emit valid JSON records."""
-    import io
     import json as _json
 
     monkeypatch.setenv("LOG_LEVEL", "INFO")

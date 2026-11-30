@@ -10,6 +10,7 @@ from deprecio.paths import state_database_path
 STATE_DATABASE = "market_source_state.db"
 EMPTY_RESULT_TTL_SEC = 15 * 60
 UNAVAILABLE_TTL_SEC = 60
+AVITO_BLOCK_COOLDOWN_SEC = 6 * 60 * 60
 
 
 def _connect() -> sqlite3.Connection:
@@ -22,6 +23,9 @@ def _connect() -> sqlite3.Connection:
         """CREATE TABLE IF NOT EXISTS market_results (
             model_id TEXT PRIMARY KEY, status TEXT NOT NULL, expires_at REAL NOT NULL
         )"""
+    )
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS source_cooldowns (source TEXT PRIMARY KEY, expires_at REAL NOT NULL)"
     )
     return connection
 
@@ -75,3 +79,29 @@ def cache_market_status(model_id: str, status: str, ttl_sec: int) -> None:
 def clear_market_status(model_id: str) -> None:
     with _connect() as connection:
         connection.execute("DELETE FROM market_results WHERE model_id = ?", (model_id,))
+
+
+def source_cooldown_remaining(source: str) -> int:
+    """Return seconds until a source may be queried again, or zero when ready."""
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT expires_at FROM source_cooldowns WHERE source = ?", (source,)
+        ).fetchone()
+        if row is None:
+            return 0
+        remaining = int(row[0] - time.time())
+        if remaining <= 0:
+            connection.execute("DELETE FROM source_cooldowns WHERE source = ?", (source,))
+            return 0
+        return remaining
+
+
+def cache_source_cooldown(source: str, ttl_sec: int) -> None:
+    if ttl_sec <= 0:
+        raise ValueError("source cooldown must be positive")
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO source_cooldowns(source, expires_at) VALUES (?, ?) "
+            "ON CONFLICT(source) DO UPDATE SET expires_at = excluded.expires_at",
+            (source, time.time() + ttl_sec),
+        )

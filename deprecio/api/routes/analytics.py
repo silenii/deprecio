@@ -19,7 +19,7 @@ from deprecio.core.metrics import calculate_depreciation_drop, calculate_residua
 from deprecio.forecast.calculator import generate_price_forecast
 from deprecio.models.device import Device
 from deprecio.providers.base import BaseSpecsProvider
-from deprecio.providers.exceptions import DeviceNotFoundError
+from deprecio.providers.exceptions import DeviceNotFoundError, MarketDataUnavailableError
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 Provider = Annotated[BaseSpecsProvider, Depends(get_specs_provider)]
@@ -49,9 +49,19 @@ async def _market(provider: BaseSpecsProvider, device: Device) -> MarketStatsRes
     )
 
 
-async def _device_response(provider: BaseSpecsProvider, device: Device) -> AnalyticsDeviceResponse:
+async def _device_response(
+    provider: BaseSpecsProvider,
+    device: Device,
+    *,
+    tolerate_market_unavailable: bool = False,
+) -> AnalyticsDeviceResponse:
     msrp = device_msrp_rub(device)
-    market = await _market(provider, device)
+    try:
+        market = await _market(provider, device)
+    except MarketDataUnavailableError:
+        if not tolerate_market_unavailable:
+            raise
+        market = None
     current = market.median_price_rub if market and market.listings_count else None
     forecast_summary = None
     if current is not None:

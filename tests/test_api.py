@@ -1,9 +1,12 @@
 """HTTP API tests."""
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from deprecio.api.dependencies import get_specs_provider
-from deprecio.api.main import app
+from deprecio.api.routes.devices import featured_devices
+from deprecio.api.main import app, avito_import_template
 
 
 def test_fastapi_application_starts():
@@ -12,12 +15,40 @@ def test_fastapi_application_starts():
 
     assert app.title == "Deprecio API"
     assert "/health" in routes
+    assert "/api/v1/devices/featured" in app.openapi()["paths"]
 
 
 def test_analytics_client_is_served():
     response = TestClient(app).get("/")
     assert response.status_code == 200
-    assert "Deprecio Analytics" in response.text
+    assert "Deprecio — аналитика смартфонов" in response.text
+    assert "/frontend/favicon.svg" in response.text
+
+
+def test_avito_import_template_is_downloadable():
+    response = avito_import_template()
+    paths = {route.path for route in app.routes if hasattr(route, "path")}
+
+    assert "/api/v1/market/import-template" in paths
+    template_path = Path(response.path)
+    assert template_path.name == "avito-listings.csv"
+    assert template_path.parent.name == "templates"
+    assert template_path.parent.parent.name == "data"
+    assert response.media_type == "text/csv"
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "avito-listings.csv" in response.headers["content-disposition"]
+    assert Path(response.path).read_text(encoding="utf-8").startswith(
+        "model_id,listing_id,title,price_rub,url,condition"
+    )
+
+
+def test_featured_devices_returns_a_limited_catalog_sample(sample_device):
+    class Provider:
+        def search_devices(self, query):
+            assert query == ""
+            return [sample_device] * 5
+
+    assert featured_devices(Provider(), limit=3) == [sample_device] * 3
 
 
 def test_analytics_client_assets_are_served():

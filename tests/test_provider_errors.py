@@ -45,6 +45,31 @@ async def test_avito_invalid_payload_is_reported_as_unavailable(monkeypatch):
         await AvitoScraper().fetch_listings("Pixel 9")
 
 
+@pytest.mark.asyncio
+async def test_avito_block_starts_shared_cooldown(monkeypatch, tmp_path: Path):
+    from deprecio.harvester import source_state
+
+    monkeypatch.setattr(
+        source_state, "state_database_path", lambda _name: tmp_path / "state.db"
+    )
+    calls = 0
+
+    async def blocked(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        request = httpx.Request("GET", "https://www.avito.ru/js/1/search")
+        return httpx.Response(429, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", blocked)
+    scraper = AvitoScraper()
+    with pytest.raises(MarketDataUnavailableError, match="HTTP 429"):
+        await scraper.fetch_listings("Pixel 9", max_pages=1)
+
+    with pytest.raises(MarketDataUnavailableError, match="cooling down"):
+        await scraper.fetch_listings("Samsung Galaxy S24", max_pages=1)
+    assert calls == 1
+
+
 def test_corrupted_cache_is_reported_before_external_fallback(tmp_path: Path):
     cache = tmp_path / "cache"
     cache.mkdir()

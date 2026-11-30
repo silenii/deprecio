@@ -47,6 +47,7 @@ app.include_router(analytics_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[2] / "frontend"
+AVITO_IMPORT_TEMPLATE = Path(__file__).resolve().parents[2] / "data" / "templates" / "avito-listings.csv"
 app.mount("/frontend", StaticFiles(directory=FRONTEND_ROOT), name="frontend")
 
 
@@ -54,6 +55,12 @@ app.mount("/frontend", StaticFiles(directory=FRONTEND_ROOT), name="frontend")
 def analytics_client() -> FileResponse:
     """Serve the dependency-free analytics client."""
     return FileResponse(FRONTEND_ROOT / "index.html")
+
+
+@app.get("/api/v1/market/import-template", include_in_schema=False)
+def avito_import_template() -> FileResponse:
+    """Download the CSV template for manually verified active Avito listings."""
+    return FileResponse(AVITO_IMPORT_TEMPLATE, media_type="text/csv", filename="avito-listings.csv")
 
 
 @app.exception_handler(HTTPException)

@@ -151,8 +151,9 @@ class CachedSpecsProvider(BaseSpecsProvider):
         ttl = getattr(self, "_config", None)
         ttl_hours = ttl.snapshot_ttl_hours if ttl else 24
         snapshot_is_fresh = not refresh and SnapshotGenerator.is_snapshot_fresh(device.model_id, ttl_hours)
-        if snapshot_is_fresh and device.model_id in self._market_stats_cache:
-            return self._market_stats_cache[device.model_id]
+        if not refresh and device.model_id in self._market_stats_cache:
+            if snapshot_is_fresh or cached_market_status(device.model_id) == "empty":
+                return self._market_stats_cache[device.model_id]
         self._market_stats_cache.pop(device.model_id, None)
 
         if snapshot_is_fresh:

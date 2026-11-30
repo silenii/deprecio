@@ -1,40 +1,5 @@
 const API = '/api/v1';
 
-// Each row is a dated asking price for a used 128 GB device.
-const priceReferences = {
-  'apple-iphone-14-pro': [
-    { price: 30490, date: '08.11.2026', id: 'mf3me0' },
-    { price: 37990, date: '06.11.2026', id: 'd7ceka' }
-  ],
-  'apple-iphone-16-pro': [
-    { price: 48990, date: '08.11.2026', id: 'wo5pd8' },
-    { price: 49990, date: '04.11.2026', id: '1epitk' }
-  ],
-  'apple-iphone-13': [
-    { price: 27000, date: '25.11.2026', id: 'gqca3l' },
-    { price: 15990, date: '04.11.2026', id: 'c60ppx' }
-  ],
-  'apple-iphone-15': [
-    { price: 29990, date: '26.11.2026', id: 'fgp5pm', note: 'при оплате наличными' },
-    { price: 29990, date: '23.11.2026', id: 'xf5m7o', note: 'при оплате наличными' }
-  ],
-  'apple-iphone-15-pro': [
-    { price: 35490, date: '08.11.2026', id: '1alfp9' },
-    { price: 49990, date: '28.10.2026', id: 'neif0m' }
-  ]
-};
-
-function summarizeOffers(offers) {
-  const prices = offers.map(({ price }) => price).sort((a, b) => a - b);
-  if (!prices.length) return null;
-  const middle = Math.floor(prices.length / 2);
-  return {
-    min: prices[0],
-    max: prices.at(-1),
-    median: (prices[middle] + prices[Math.floor((prices.length - 1) / 2)]) / 2
-  };
-}
-
 function $(id) { return document.getElementById(id); }
 
 function money(value) {
@@ -60,7 +25,12 @@ async function api(path, options = {}) {
   const response = await fetch(API + path, options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.message || 'API недоступен');
+    const messages = {
+      market_source_unavailable: 'Рыночный источник временно недоступен',
+      not_found: 'Устройство не найдено',
+      validation_error: 'Проверьте параметры запроса'
+    };
+    throw new Error(messages[body.code] || body.message || 'API недоступен');
   }
   return response.json();
 }
@@ -96,6 +66,7 @@ function updateCompareButton() {
 
 async function search(query, updateUrl = true) {
   if (updateUrl) replaceUrl({ q: query });
+  $('results-title').textContent = 'Результаты поиска';
   $('results').innerHTML = '';
   setMessage('Загрузка...');
   $('result-count').textContent = '';
@@ -103,6 +74,22 @@ async function search(query, updateUrl = true) {
     const devices = await api(`/devices/search?query=${encodeURIComponent(query)}`);
     $('result-count').textContent = `${devices.length} найдено`;
     if (!devices.length) return setMessage('Ничего не найдено. Проверьте название модели.');
+    setMessage('');
+    $('results').innerHTML = devices.map(renderSearchCard).join('');
+    bindSearchCards();
+    updateCompareButton();
+  } catch (error) { setMessage(error.message, true); }
+}
+
+async function loadFeatured() {
+  $('results-title').textContent = 'Модели из каталога';
+  $('results').innerHTML = '';
+  setMessage('Загрузка каталога...');
+  $('result-count').textContent = '';
+  try {
+    const devices = await api('/devices/featured');
+    $('result-count').textContent = `${devices.length} моделей`;
+    if (!devices.length) return setMessage('Каталог пока пуст.');
     setMessage('');
     $('results').innerHTML = devices.map(renderSearchCard).join('');
     bindSearchCards();
@@ -148,9 +135,9 @@ function renderUsedStoreOffers(data) {
   return `<section class="panel"><h3>Подержанные предложения магазинов</h3><p class="muted">Предложения со статусом б/у по данным Podlovi. Это отдельная выборка магазинных товаров, она не входит в статистику частного вторичного рынка. Обновлено: ${escapeHtml(updated)}.</p><h4>Сводка по конфигурациям</h4><div class="table-scroll"><table class="comparison"><thead><tr><th>Память</th><th>Магазинов</th><th>Медиана</th><th>Диапазон</th></tr></thead><tbody>${summaries}</tbody></table></div><h4>Предложения</h4><div class="table-scroll"><table class="comparison"><thead><tr><th>Магазин</th><th>Память</th><th>Состояние</th><th>Цена</th><th>Ссылки</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
-function renderDevice(device, history, usedOffers) {
-  const offers = priceReferences[device.model_id] || [];
-  const sample = summarizeOffers(offers);
+function renderDevice(device, history, usedOffers, marketResponse) {
+  const market = marketResponse?.market_stats;
+  const hasMarket = Boolean(market?.listings_count);
   const msrp = device.editions?.flatMap((edition) => edition.memory_variants || [])
     .find((variant) => variant.currency === 'RUB')?.msrp_local;
   const points = (history.chart || []).map((point) => point.price_rub).filter(Number.isFinite);
@@ -159,14 +146,17 @@ function renderDevice(device, history, usedOffers) {
   const poly = points.map((value, index) => `${index * (100 / Math.max(points.length - 1, 1))},${170 - ((value - min) / Math.max(max - min, 1)) * 150}`).join(' ');
   $('device-title').textContent = device.name;
   const qualityNote = device.estimated_fields?.length ? '<p class="message">Часть характеристик и MSRP оценочные, а не подтверждённые источником.</p>' : '';
-  const marketNote = sample
-    ? `<div class="message">Небольшая историческая выборка объявлений, 128 ГБ. Цены продавцов на указанные даты.<ul>${offers.map(({ price, date, id, note }) =>
-      `<li><a href="https://stok.io/o/${id}">${money(price)} · ${date}</a>${note ? ` · ${note}` : ''}</li>`
-    ).join('')}</ul></div>`
-    : '<p class="message">Для этой модели пока нет сохранённых предложений. Можно посмотреть характеристики и стартовую цену.</p>';
+  const observedAt = market?.updated_at
+    ? new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' }).format(new Date(`${market.updated_at}T00:00:00`))
+    : null;
+  const marketNote = hasMarket
+    ? `<p class="message">Цены активных объявлений Avito, не завершённых сделок. ${market.memory_configuration ? `Основная конфигурация: ${escapeHtml(market.memory_configuration)}. ` : ''}Обновлено: ${escapeHtml(observedAt || 'дата неизвестна')}.</p>`
+    : `<p class="message ${marketResponse?.error ? 'error' : ''}">${marketResponse?.error
+      ? `Рыночный источник сейчас недоступен: ${escapeHtml(marketResponse.error)}. Цены не подменяем.`
+      : 'Свежие объявления для этой модели не найдены. Стартовая цена устройства не является ценой вторичного рынка.'} <a href="/api/v1/market/import-template" download>Скачать CSV-шаблон, чтобы добавить проверенные объявления</a>.</p>`;
   const editions = (device.editions || []).flatMap((edition) => (edition.memory_variants || []).map((variant) => `<tr><td>${escapeHtml(editionName(edition.edition_type))}</td><td>${variant.ram_gb} / ${variant.storage_gb} ГБ</td><td>${number(variant.msrp_local)} ${escapeHtml(variant.currency)}</td><td>${edition.hardware?.has_nfc ? 'NFC' : 'Без NFC'} · ${escapeHtml(edition.hardware?.sim_slots || 'SIM не указаны')}</td></tr>`));
 
-  $('device-content').innerHTML = `${qualityNote}${marketNote}<div class="device-header"><div><h3>${escapeHtml(device.name)}</h3><span class="muted">${escapeHtml(device.brand)} · ${escapeHtml(device.lineage?.tier)} · ${escapeHtml(device.chipset)}</span></div><span class="muted">${escapeHtml(device.model_id)}</span></div><div class="metrics"><div class="metric"><small>${offers.length > 1 ? "Медиана выборки" : "Цена предложения б/у"}</small><strong>${money(sample?.median)}</strong></div><div class="metric"><small>Диапазон цен</small><strong>${offers.length > 1 ? `${money(sample.min)} – ${money(sample.max)}` : "—"}</strong></div><div class="metric"><small>Объявлений</small><strong>${offers.length || "—"}</strong></div><div class="metric"><small>Стартовая цена</small><strong>${money(msrp)}</strong></div></div>${renderUsedStoreOffers(usedOffers)}<div class="panel-grid"><div class="panel"><h3>История цен</h3>${points.length ? `<svg class="chart" viewBox="0 0 100 180" preserveAspectRatio="none" role="img" aria-label="График истории цен"><line x1="0" y1="170" x2="100" y2="170"/><polyline points="${poly}"/></svg><p class="muted">Изменение: ${history.price_change_percent == null ? 'нет данных' : `${history.price_change_percent}%`}</p>` : '<p class="muted">История цен пока отсутствует.</p>'}</div><div class="panel"><h3>Прогноз</h3><p class="muted">Оценочный сценарий по профилю бренда, не прогноз обученной модели.</p><p class="muted">Для прогноза нужна выборка цен вторичного рынка.</p></div></div>${editions.length ? `<div class="panel"><h3>Версии и комплектации</h3><div class="table-scroll"><table class="comparison"><thead><tr><th>Версия</th><th>Память</th><th>Стартовая цена</th><th>Особенности</th></tr></thead><tbody>${editions.join('')}</tbody></table></div></div>` : ''}${renderReportControls(device.model_id)}`;
+  $('device-content').innerHTML = `${qualityNote}${marketNote}<div class="device-header"><div><h3>${escapeHtml(device.name)}</h3><span class="muted">${escapeHtml(device.brand)} · ${escapeHtml(device.lineage?.tier)} · ${escapeHtml(device.chipset)}</span></div><span class="muted">${escapeHtml(device.model_id)}</span></div><div class="metrics"><div class="metric"><small>Медиана объявлений</small><strong>${money(market?.median_price_rub)}</strong></div><div class="metric"><small>Диапазон цен</small><strong>${hasMarket ? `${money(market.min_price_rub)} – ${money(market.max_price_rub)}` : '—'}</strong></div><div class="metric"><small>Объявлений</small><strong>${hasMarket ? number(market.listings_count) : '—'}</strong></div><div class="metric"><small>Стартовая цена</small><strong>${money(msrp)}</strong></div></div>${renderUsedStoreOffers(usedOffers)}<div class="panel-grid"><div class="panel"><h3>История цен</h3>${points.length ? `<svg class="chart" viewBox="0 0 100 180" preserveAspectRatio="none" role="img" aria-label="График истории цен"><line x1="0" y1="170" x2="100" y2="170"/><polyline points="${poly}"/></svg><p class="muted">Изменение: ${history.price_change_percent == null ? 'нет данных' : `${history.price_change_percent}%`}</p>` : '<p class="muted">История цен пока отсутствует.</p>'}</div><div class="panel"><h3>Прогноз</h3><p class="muted">Оценочный сценарий по профилю бренда, не прогноз обученной модели.</p><p class="muted">${hasMarket ? 'Прогноз рассчитан по текущей медиане объявлений.' : 'Для прогноза нужна выборка цен вторичного рынка.'}</p></div></div>${editions.length ? `<div class="panel"><h3>Версии и комплектации</h3><div class="table-scroll"><table class="comparison"><thead><tr><th>Версия</th><th>Память</th><th>Стартовая цена</th><th>Особенности</th></tr></thead><tbody>${editions.join('')}</tbody></table></div></div>` : ''}${renderReportControls(device.model_id)}`;
   $('report-format').addEventListener('change', (event) => { $('device-content').querySelector('.report-link').href = reportUrl(device.model_id, event.target.value); });
 }
 
@@ -176,12 +166,13 @@ async function showDevice(id, updateUrl = true) {
   $('device-content').innerHTML = '<div class="message">Загрузка аналитики...</div>';
   $('device-error').hidden = true;
   try {
-    const [device, history, usedOffers] = await Promise.all([
+    const [device, history, usedOffers, market] = await Promise.all([
       api(`/devices/${encodeURIComponent(id)}`),
       api(`/devices/${encodeURIComponent(id)}/price-history?limit=12`).catch(() => ({ chart: [] })),
-      api(`/analytics/devices/${encodeURIComponent(id)}/used-offers`).catch(() => ({ offers: [] }))
+      api(`/analytics/devices/${encodeURIComponent(id)}/used-offers`).catch(() => ({ offers: [] })),
+      api(`/analytics/devices/${encodeURIComponent(id)}/market`).catch((error) => ({ error: error.message }))
     ]);
-    renderDevice(device, history, usedOffers);
+    renderDevice(device, history, usedOffers, market);
     $('device-section').scrollIntoView();
   } catch (error) {
     $('device-error').textContent = error.message;
@@ -218,6 +209,7 @@ async function init() {
   const params = new URLSearchParams(location.search);
   if (params.get('device')) await showDevice(params.get('device'), false);
   else if (params.get('q')) { $('search-input').value = params.get('q'); await search(params.get('q'), false); }
+  else await loadFeatured();
   if (params.get('compare')) await compareModels(params.get('compare').split(','), false);
   if (params.get('recommendations')) {
     ['budget_min_rub', 'budget_max_rub', 'tier', 'brand'].forEach((field) => { if (params.has(field)) $(field).value = params.get(field); });

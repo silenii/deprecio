@@ -13,7 +13,12 @@ from deprecio.cleaner.rules import detect_edition_from_text
 from deprecio.core.fuzzy_search import calculate_match_score
 from deprecio.models.listing import ItemCondition, MarketPlatform, SecondaryListing
 from deprecio.providers.exceptions import MarketDataUnavailableError
-from deprecio.harvester.source_state import reserve_request_slot
+from deprecio.harvester.source_state import (
+    AVITO_BLOCK_COOLDOWN_SEC,
+    cache_source_cooldown,
+    reserve_request_slot,
+    source_cooldown_remaining,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +122,11 @@ class AvitoScraper:
         params = {"query": model_name, "category_id": 17, "localPriority": 0}
         listings: list[dict] = []
         requests_per_minute = ScraperSettings().avito_rate_limit_rpm
+        cooldown = source_cooldown_remaining("avito")
+        if cooldown:
+            raise MarketDataUnavailableError(
+                f"Avito is cooling down after a block; retry in {cooldown} seconds"
+            )
         try:
             async with httpx.AsyncClient(
                 headers=self.HEADERS, timeout=timeout_sec, follow_redirects=True
@@ -127,6 +137,8 @@ class AvitoScraper:
                         await asyncio.sleep(delay)
                     response = await client.get(self.SEARCH_URL, params={**params, "page": page})
                     if response.status_code != 200:
+                        if response.status_code in (403, 429):
+                            cache_source_cooldown("avito", AVITO_BLOCK_COOLDOWN_SEC)
                         raise MarketDataUnavailableError(f"Avito search returned HTTP {response.status_code}")
                     payload = response.json()
                     items = payload.get("items")

@@ -4,6 +4,7 @@ from deprecio.api.models import AnalyticsDeviceResponse
 from deprecio.reports import ReportService
 from deprecio.api.dependencies import get_specs_provider
 from deprecio.api.main import app
+from deprecio.providers.exceptions import MarketDataUnavailableError
 from fastapi.testclient import TestClient
 
 
@@ -43,5 +44,23 @@ def test_report_endpoint_supports_download_formats(sample_device):
         response = TestClient(app).get("/api/v1/reports/xiaomi-14", params={"format": "csv"})
         assert response.status_code == 200
         assert response.headers["content-disposition"].endswith('xiaomi-14.csv"')
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_report_endpoint_keeps_catalog_data_when_market_source_is_unavailable(sample_device):
+    class Provider:
+        def get_device(self, model_id):
+            return sample_device
+
+        async def get_market_stats(self, _device):
+            raise MarketDataUnavailableError("source unavailable")
+
+    app.dependency_overrides[get_specs_provider] = Provider
+    try:
+        response = TestClient(app).get("/api/v1/reports/xiaomi-14", params={"format": "json"})
+        assert response.status_code == 200
+        assert response.json()["devices"][0]["current_price_rub"] is None
+        assert response.json()["devices"][0]["market_stats"] is None
     finally:
         app.dependency_overrides.clear()

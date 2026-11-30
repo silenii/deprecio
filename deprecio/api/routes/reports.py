@@ -27,7 +27,14 @@ async def _render(model_ids: list[str], fmt: str, provider: BaseSpecsProvider) -
         raise HTTPException(status_code=400, detail="Unsupported report format")
     if not 1 <= len(model_ids) <= 5:
         raise HTTPException(status_code=422, detail="1-5 model IDs are supported")
-    devices = [await _device_response(provider, _get_device(provider, model_id)) for model_id in model_ids]
+    devices = [
+        await _device_response(
+            provider,
+            _get_device(provider, model_id),
+            tolerate_market_unavailable=True,
+        )
+        for model_id in model_ids
+    ]
     content, media_type = ReportService().render(devices, fmt)
     return Response(content=content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{_filename(model_ids[0], fmt)}"'})
 
