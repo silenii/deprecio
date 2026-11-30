@@ -5,8 +5,6 @@ from deprecio.models.device import (
     RegionalEdition,
     EditionType,
     ForecastProfile,
-    HardwareSpecs,
-    BundleContents,
     MemoryVariant,
 )
 

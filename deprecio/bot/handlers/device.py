@@ -14,6 +14,7 @@ from deprecio.core import analyze_sweet_spot, calculate_residual_value, compare_
 from deprecio.models.device import Device, EditionType
 from deprecio.providers import CachedSpecsProvider
 from deprecio.favorites import SQLiteFavoritesRepository
+from deprecio.store_offers import SQLiteStoreOfferRepository
 from deprecio.core.analytics_defaults import device_msrp_rub
 from .safety import get_user_query, log_user_action
 
@@ -35,6 +36,8 @@ async def format_device_card(device: Device, catalog: CachedSpecsProvider) -> st
         "",
         "📦 **Доступные версии и комплектация:**",
     ]
+    if device.estimated_fields:
+        lines.insert(4, "⚠️ Часть характеристик и MSRP оценочные, а не подтверждённые источником.")
 
     base_msrp_rub = device_msrp_rub(device)
     first_release_date: Optional[date] = None
@@ -96,8 +99,25 @@ async def format_device_card(device: Device, catalog: CachedSpecsProvider) -> st
             "",
             f"💡 **Вердикт Deprecio:**\n{analysis.advice_buyer}",
         ])
+        if market_stats.memory_configuration:
+            lines.append(f"• **Основная конфигурация:** {market_stats.memory_configuration}")
+        if market_stats.condition_medians:
+            conditions = ", ".join(
+                f"{condition}: {price:,.0f} ₽" for condition, price in market_stats.condition_medians.items()
+            )
+            lines.append(f"• **Медианы по состоянию:** {conditions}")
+        if market_stats.unknown_condition_count:
+            lines.append(f"• Состояние не определено у {market_stats.unknown_condition_count} объявлений")
     else:
         lines.append("• Нет проверенных объявлений. Рыночная цена и прогноз временно недоступны.")
+
+    used_store_offers = SQLiteStoreOfferRepository().list(device.model_id)
+    if used_store_offers:
+        lines.extend(["", "🛍 **Подержанные предложения магазинов** *(отдельно от частного рынка)*:"])
+        lines.extend(
+            f"• {offer.merchant}: {offer.price_rub:,.0f} ₽ ({offer.memory_configuration or 'память не указана'})"
+            for offer in used_store_offers[:5]
+        )
 
     return "\n".join(lines)
 
@@ -165,7 +185,15 @@ async def handle_forecast_callback(callback: CallbackQuery, catalog: CachedSpecs
                 base_price = mv.msrp_local
                 break
 
-    market_stats = await catalog.get_market_stats(dev)
+    try:
+        market_stats = await catalog.get_market_stats(dev)
+    except Exception as exc:
+        logger.warning("market_data_unavailable operation=forecast model_id=%s error_type=%s", model_id, type(exc).__name__)
+        await callback.answer("Рыночные данные временно недоступны.", show_alert=True)
+        return
+    if not market_stats.clean_listings_count:
+        await callback.answer("Нет проверенных объявлений для прогноза.", show_alert=True)
+        return
     current_market_price = market_stats.median_price_rub
 
     report = generate_price_forecast(dev, current_price_rub=current_market_price, months_horizon=12)
@@ -177,6 +205,7 @@ async def handle_forecast_callback(callback: CallbackQuery, catalog: CachedSpecs
         f"• Темп амортизации бренда: **{report.monthly_decay_rate * 100:.1f}% в месяц**",
         f"• Точка входа в Sweet Spot: **через {report.sweet_spot_month} мес.**\n",
         "📉 **Прогнозируемый график снижения цен:**",
+        "⚠️ Оценочный сценарий по профилю бренда, не прогноз обученной модели.",
     ]
 
     for p in report.points:
@@ -202,7 +231,12 @@ async def handle_editions_callback(callback: CallbackQuery, catalog: CachedSpecs
         await callback.answer("Модель не найдена.")
         return
 
-    market_stats = await catalog.get_market_stats(dev)
+    try:
+        market_stats = await catalog.get_market_stats(dev)
+    except Exception as exc:
+        logger.warning("market_data_unavailable operation=editions model_id=%s error_type=%s", model_id, type(exc).__name__)
+        await callback.answer("Рыночные данные временно недоступны.", show_alert=True)
+        return
 
     lines = [
         f"⚖️ **Сравнение региональных версий: {dev.name}**\n",
@@ -255,6 +289,8 @@ async def handle_editions_callback(callback: CallbackQuery, catalog: CachedSpecs
         "из-за китайской вилки и отсутствия Band 20. Учитывайте этот дисконт при покупке и перепродаже!"
     )
 
+    if not market_stats.clean_listings_count:
+        lines.append("• Рыночные цены версий: нет проверенных объявлений.")
     await callback.message.answer("\n".join(lines), reply_markup=get_back_keyboard(), parse_mode="Markdown")
     await callback.answer()
 

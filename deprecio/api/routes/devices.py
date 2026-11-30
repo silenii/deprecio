@@ -24,6 +24,15 @@ def search_devices(
     return [device for device, _score in fuzzy_search_devices(query, devices)] or devices
 
 
+@router.get("/featured", response_model=list[Device])
+def featured_devices(
+    provider: Provider,
+    limit: Annotated[int, Query(ge=1, le=20)] = 8,
+) -> list[Device]:
+    """Return a small, curated catalog sample for the initial web screen."""
+    return provider.search_devices("")[:limit]
+
+
 @router.get("/{model_id}", response_model=Device)
 def get_device(model_id: str, provider: Provider) -> Device:
     """Return a complete device card."""

@@ -16,7 +16,9 @@ from deprecio.api.routes.analytics import _device_response
 from deprecio.reports import ReportService
 from deprecio.catalog_import import import_catalog
 from deprecio.harvester import MarketAggregator
+from deprecio.harvester.avito_csv import import_avito_csv as import_avito_csv_file
 from deprecio.price_history.repository import SQLitePriceHistoryRepository
+from deprecio.store_offers import SQLiteStoreOfferRepository
 from deprecio.production import backup_databases, metrics
 
 
@@ -99,8 +101,9 @@ async def _send_telegram_event(token: str, event) -> None:
         response.raise_for_status()
 
 
-async def _check_alerts(database: Path, dry_run: bool, timeout: float) -> None:
-    service = PriceAlertService(SQLitePriceAlertRepository(database), CachedSpecsProvider())
+async def _check_alerts(database: Path | None, dry_run: bool, timeout: float) -> None:
+    repository = SQLitePriceAlertRepository(database)
+    service = PriceAlertService(repository, CachedSpecsProvider())
     events = await asyncio.wait_for(service.check(), timeout=timeout)
     metrics.alerts_triggered += len(events)
     token = os.getenv("DEPRECIO_BOT_TOKEN", "").strip()
@@ -116,11 +119,66 @@ async def _check_alerts(database: Path, dry_run: bool, timeout: float) -> None:
         typer.echo(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         if token and not dry_run:
             await asyncio.wait_for(_send_telegram_event(token, event), timeout=timeout)
+            repository.mark_checked(repository.get(event.user_id, event.model_id), event.current_price_rub, True)
+
+
+async def _run_alert_worker(interval_sec: int, timeout_sec: float) -> None:
+    """Check price alerts repeatedly; transient failures wait until the next cycle."""
+    while True:
+        try:
+            await _check_alerts(None, False, timeout_sec)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("price_alert_worker_check_failed")
+        await asyncio.sleep(interval_sec)
+
+
+async def _run_used_offer_harvest() -> dict:
+    from deprecio.harvester.podlovi import harvest_podlovi
+
+    provider = CachedSpecsProvider()
+    return await harvest_podlovi(provider.search_devices(""), SQLiteStoreOfferRepository())
+
+
+async def _run_used_offer_worker(interval_sec: int) -> None:
+    while True:
+        try:
+            result = await _run_used_offer_harvest()
+            logger.info("used_store_offers_harvested source=podlovi result=%s", result)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("used_store_offers_harvest_failed source=podlovi")
+        await asyncio.sleep(interval_sec)
+
+
+@app.command("harvest-used-offers")
+def harvest_used_offers() -> None:
+    """Fetch current used-store offers from the public Podlovi catalog."""
+    try:
+        typer.echo(json.dumps(asyncio.run(_run_used_offer_harvest()), ensure_ascii=False))
+    except Exception as exc:
+        logger.exception("used_store_offers_harvest_failed source=podlovi")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command("used-offer-worker")
+def used_offer_worker() -> None:
+    """Refresh used-store offers once a day for deployments that keep this process alive."""
+    interval = int(os.getenv("DEPRECIO_USED_OFFER_INTERVAL_SEC", "86400"))
+    if interval < 3600:
+        raise typer.BadParameter("DEPRECIO_USED_OFFER_INTERVAL_SEC must be at least one hour")
+    typer.echo(f"Used offer worker started (interval={interval}s)")
+    try:
+        asyncio.run(_run_used_offer_worker(interval))
+    except KeyboardInterrupt:
+        typer.echo("Used offer worker stopped")
 
 
 @app.command("check-alerts")
 def check_alerts(
-    database: Path = typer.Option(Path("data/price_alerts.db")),
+    database: Path | None = typer.Option(None),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Check price alerts once, optionally notifying Telegram."""
@@ -135,8 +193,30 @@ def check_alerts(
         raise typer.Exit(code=1) from exc
 
 
+@app.command("price-alert-worker")
+def price_alert_worker() -> None:
+    """Run recurring price checks for deployments that keep this process alive."""
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    if not os.getenv("DEPRECIO_BOT_TOKEN", "").strip():
+        raise typer.BadParameter("DEPRECIO_BOT_TOKEN is required for the alert worker")
+    try:
+        interval = int(os.getenv("PRICE_ALERT_CHECK_INTERVAL_SEC", "3600"))
+        timeout = float(os.getenv("DEPRECIO_ALERT_CHECK_TIMEOUT_SEC", "60"))
+        if interval < 1 or timeout <= 0:
+            raise ValueError("alert interval and timeout must be positive")
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Price alert worker started (interval={interval}s)")
+    try:
+        asyncio.run(_run_alert_worker(interval, timeout))
+    except KeyboardInterrupt:
+        typer.echo("Price alert worker stopped")
+
+
 @app.command("price-alerts-check", hidden=True)
-def price_alerts_check(database: Path = typer.Option(Path("data/price_alerts.db"))) -> None:
+def price_alerts_check(database: Path | None = typer.Option(None)) -> None:
     """Compatibility alias for check-alerts."""
     check_alerts(database=database)
 
@@ -159,13 +239,14 @@ def harvest_snapshot(
     model_id: str = typer.Option(..., "--model-id"),
     source: str = typer.Option("avito", "--source"),
     catalog: Path = typer.Option(Path("data/catalog.json")),
-    database: Path = typer.Option(Path("data/price_history.db")),
+    database: Path | None = typer.Option(None),
 ) -> None:
     """Collect and save one market snapshot."""
     provider = CachedSpecsProvider(catalog_file=catalog)
     try:
         device = provider.get_device(model_id)
-        asyncio.run(_harvest_device(provider, device, source, SQLitePriceHistoryRepository(database)))
+        repository = SQLitePriceHistoryRepository(database)
+        asyncio.run(_harvest_device(provider, device, source, repository))
     except Exception as exc:
         typer.echo(f"Ошибка {model_id}: {exc}")
         raise typer.Exit(code=1) from exc
@@ -176,7 +257,7 @@ def harvest_snapshot(
 def harvest_all(
     source: str = typer.Option("avito", "--source"),
     catalog: Path = typer.Option(Path("data/catalog.json")),
-    database: Path = typer.Option(Path("data/price_history.db")),
+    database: Path | None = typer.Option(None),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Collect and save snapshots for every catalog device."""
@@ -194,6 +275,20 @@ def harvest_all(
     typer.echo(f"Обработано: {processed}, пропущено: {skipped}, ошибок: {errors}")
     if errors:
         raise typer.Exit(code=1)
+
+
+@app.command("import-avito-csv")
+def import_avito_csv(
+    input_path: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """Import active Avito listings from a validated CSV snapshot."""
+    try:
+        result = import_avito_csv_file(input_path, CachedSpecsProvider(), dry_run=dry_run)
+    except ValueError as exc:
+        typer.echo(f"Ошибка импорта: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 @app.command("report-export")

@@ -20,6 +20,8 @@ from deprecio.api.routes.recommendations import router as recommendations_router
 from deprecio.api.routes.reports import router as reports_router
 from deprecio.logging_config import setup_logging
 from deprecio.production import ProductionMiddleware, backup_loop, check_database_integrity, metrics
+from deprecio.paths import state_directory
+from deprecio.providers.exceptions import MarketDataUnavailableError
 
 setup_logging()
 logger = logging.getLogger("deprecio.api")
@@ -45,6 +47,7 @@ app.include_router(analytics_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[2] / "frontend"
+AVITO_IMPORT_TEMPLATE = Path(__file__).resolve().parents[2] / "data" / "templates" / "avito-listings.csv"
 app.mount("/frontend", StaticFiles(directory=FRONTEND_ROOT), name="frontend")
 
 
@@ -52,6 +55,12 @@ app.mount("/frontend", StaticFiles(directory=FRONTEND_ROOT), name="frontend")
 def analytics_client() -> FileResponse:
     """Serve the dependency-free analytics client."""
     return FileResponse(FRONTEND_ROOT / "index.html")
+
+
+@app.get("/api/v1/market/import-template", include_in_schema=False)
+def avito_import_template() -> FileResponse:
+    """Download the CSV template for manually verified active Avito listings."""
+    return FileResponse(AVITO_IMPORT_TEMPLATE, media_type="text/csv", filename="avito-listings.csv")
 
 
 @app.exception_handler(HTTPException)
@@ -68,6 +77,11 @@ async def validation_exception_handler(_request: Request, exc: RequestValidation
         status_code=422,
         content={"code": "validation_error", "message": "Invalid request", "details": exc.errors()},
     )
+
+
+@app.exception_handler(MarketDataUnavailableError)
+async def market_data_unavailable_handler(_request: Request, _exc: MarketDataUnavailableError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"code": "market_source_unavailable", "message": "Market source is temporarily unavailable"})
 
 
 @app.get("/health", tags=["health"])
@@ -101,6 +115,16 @@ def health_check() -> JSONResponse:
         checks["cache_write"] = "ok"
     except OSError:
         checks["cache_write"] = "error"
+
+    state_dir = state_directory()
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        test_file = state_dir / ".write_test"
+        test_file.touch()
+        test_file.unlink()
+        checks["state_write"] = "ok"
+    except OSError:
+        checks["state_write"] = "error"
 
     overall = "ok" if all(v == "ok" for v in checks.values()) else "degraded"
     status_code = 200 if overall == "ok" else 207

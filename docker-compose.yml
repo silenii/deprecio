@@ -5,10 +5,15 @@ services:
       target: runtime
     env_file:
       - .env
+    environment:
+      DEPRECIO_STATE_DIR: /app/state
+      DEPRECIO_BACKUP_DIR: /app/backups
     restart: unless-stopped
     volumes:
       - deprecio-cache:/app/.cache/devices
       - deprecio-snapshots:/app/.cache/snapshots
+      - deprecio-state:/app/state
+      - deprecio-backups:/app/backups
       - ./data:/app/data:ro        # каталог смартфонов — только чтение
     healthcheck:
       test: ["CMD", "python", "-c",
@@ -17,6 +22,40 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
+
+  alert-worker:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "deprecio.cli.main", "price-alert-worker"]
+    env_file:
+      - .env
+    environment:
+      DEPRECIO_STATE_DIR: /app/state
+      DEPRECIO_BACKUP_DIR: /app/backups
+    restart: unless-stopped
+    volumes:
+      - deprecio-cache:/app/.cache/devices
+      - deprecio-snapshots:/app/.cache/snapshots
+      - deprecio-state:/app/state
+      - deprecio-backups:/app/backups
+      - ./data:/app/data:ro
+
+  used-offer-worker:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "deprecio.cli.main", "used-offer-worker"]
+    environment:
+      DEPRECIO_STATE_DIR: /app/state
+      DEPRECIO_BACKUP_DIR: /app/backups
+      DEPRECIO_USED_OFFER_INTERVAL_SEC: ${DEPRECIO_USED_OFFER_INTERVAL_SEC:-86400}
+    restart: unless-stopped
+    volumes:
+      - deprecio-cache:/app/.cache/devices
+      - deprecio-state:/app/state
+      - deprecio-backups:/app/backups
+      - ./data:/app/data:ro
 
   # Опционально: HTTP API (uvicorn)
   api:
@@ -27,12 +66,17 @@ services:
               "--host", "0.0.0.0", "--port", "8000"]
     env_file:
       - .env
+    environment:
+      DEPRECIO_STATE_DIR: /app/state
+      DEPRECIO_BACKUP_DIR: /app/backups
     ports:
       - "8000:8000"
     restart: unless-stopped
     volumes:
       - deprecio-cache:/app/.cache/devices
       - deprecio-snapshots:/app/.cache/snapshots
+      - deprecio-state:/app/state
+      - deprecio-backups:/app/backups
       - ./data:/app/data:ro
     healthcheck:
       test: ["CMD", "python", "-c",
@@ -45,3 +89,5 @@ services:
 volumes:
   deprecio-cache:
   deprecio-snapshots:
+  deprecio-state:
+  deprecio-backups:

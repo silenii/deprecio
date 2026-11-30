@@ -40,6 +40,8 @@ npm run android
 `historical_plateau_rv` и положительный `expected_sweet_spot_months`.
 Если рассчитанное плато выше текущей цены, оно ограничивается текущей ценой,
 поэтому модель не прогнозирует рост стоимости.
+Это эвристический сценарий по профилю бренда, а не модель, обученная на истории
+сделок. API помечает его полем `is_heuristic`.
 
 ## Архитектура
 
@@ -56,7 +58,7 @@ deprecio/
 └── providers/    локальный каталог, кэшированный провайдер и внешние адаптеры
 ```
 
-`data/` содержит исходные данные и локальное хранилище каталога. Бот создаёт провайдеры каталога и агрегатор рынка, регистрирует роутеры и запускает long polling. API подключает маршруты устройств и прогнозов под префиксом `/api/v1`.
+`data/` содержит исходные данные и локальный каталог. Изменяемые SQLite-файлы и резервные копии размещаются в `DEPRECIO_STATE_DIR` и `DEPRECIO_BACKUP_DIR` (локальные значения — `.state/` и `backups/`; Docker использует постоянные volumes). При первом запуске с новым каталогом состояния старая база из `data/` переносится без удаления оригинала. Бот запускает Telegram long polling; веб-сайт обслуживает отдельный FastAPI API.
 
 API по умолчанию использует `CachedSpecsProvider`: он читает основной каталог из `data/catalog.json` и при необходимости ищет дополнительные устройства в `data/global_devices.db`. Тесты и интеграции могут заменить его через FastAPI `app.dependency_overrides`.
 
@@ -65,12 +67,12 @@ API по умолчанию использует `CachedSpecsProvider`: он ч�
 | Метод и маршрут | Назначение |
 |---|---|
 | `GET /api/v1/analytics/compare?model_ids=...` | Сравнение 2-5 устройств: нормализованные характеристики, MSRP, текущая цена, RV, depreciation drop, forecast summary и market stats. |
-| `GET /api/v1/analytics/analogs/{model_id}` | Подбор аналогов с параметрами `tier`, `budget_min_rub`, `budget_max_rub`, `limit`. |
-| `GET /api/v1/analytics/devices/{model_id}/market` | Рыночная карточка с медианой, диапазонами, количеством объявлений и датой обновления. |
+| `GET /api/v1/analytics/analogs/{model_id}` | Подбор аналогов. Бюджет проверяется по медиане свежего снимка вторичного рынка; кандидаты без такого снимка не включаются. |
+| `GET /api/v1/analytics/devices/{model_id}/market` | Рыночная карточка с медианой, ценами по состоянию, основной конфигурацией памяти, количеством объявлений и датой обновления. |
 | `GET /api/v1/reports/{model_id}?format=json` | Скачать карточку устройства в `json`, `csv`, `html` или `md`. |
 | `GET /api/v1/reports/compare/download?model_ids=...&format=csv` | Скачать сравнение 2-5 устройств. |
 
-Ошибки используют стабильный формат `{"code": "...", "message": "...", "details": null}`. Коды: `not_found`, `http_error`, `validation_error`.
+Ошибки используют стабильный формат `{"code": "...", "message": "...", "details": null}`. Коды: `not_found`, `http_error`, `validation_error`, `market_source_unavailable`. Ошибка источника рынка возвращает HTTP 503, а не имитирует пустую выдачу.
 
 ```bash
 curl "http://localhost:8000/api/v1/analytics/compare?model_ids=xiaomi-14&model_ids=xiaomi-14"
@@ -122,7 +124,9 @@ market data. График истории строится из поля `chart` 
 |---|---|
 | `data/catalog.json` | Исходный демонстрационный каталог: `model_id`, бренд, серия, чипсет, региональные editions, аппаратные особенности, комплектации, варианты памяти и профиль прогноза. |
 | `data/global_devices.db` | Предсобранная SQLite-база глобального каталога для быстрого локального поиска без внешних источников. |
-| `data/price_history.db` | SQLite-хранилище исторических снимков рыночных цен, создаётся автоматически при первом обращении API. |
+| `.state/price_history.db` | SQLite-хранилище исторических снимков рыночных цен, создаётся автоматически при первом обращении API. |
+| `.state/price_alerts.db` | Подписки Telegram на изменение цены. |
+| `.state/favorites.db` | Избранные устройства Telegram-пользователей. |
 | `data/modern_supplement.json` | Дополнительный набор современных моделей для пополнения каталога. |
 | `data/templates/device_template.yaml` | Шаблон YAML для добавления нового устройства. |
 
@@ -175,28 +179,30 @@ python -m deprecio.bot.main
 
 После установки доступна команда `deprecio`.
 
-### Проверка ценовых алертов по расписанию
+### Автоматические ценовые алерты
 
-Команда выполняет одну проверку и завершает процесс. Без токена Telegram события
-выводятся в JSON-логе; `--dry-run` дополнительно отключает отправку уведомлений:
+`docker compose up -d` запускает отдельный процесс `alert-worker`, который
+проверяет подписки с интервалом `PRICE_ALERT_CHECK_INTERVAL_SEC` (по умолчанию
+3600 секунд). Для отправки сообщений ему нужен `DEPRECIO_BOT_TOKEN` из `.env`.
+После временной ошибки worker пишет её в лог и продолжает работу со следующей
+проверки.
+
+Для постоянного запуска вне Docker:
 
 ```powershell
-$env:DEPRECIO_BOT_TOKEN = "123456:token"
+deprecio price-alert-worker
+```
+
+Для ручной однократной проверки можно оставить команду `check-alerts`;
+`--dry-run` отключает отправку сообщений:
+
+```powershell
 deprecio check-alerts
 deprecio check-alerts --dry-run
 ```
 
-Пример задания Windows Task Scheduler, запускающего проверку каждый час:
-
-```powershell
-$action = New-ScheduledTaskAction -Execute "C:\Projects\Deprecio\.venv\Scripts\deprecio.exe" -Argument "check-alerts"
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date.AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1)
-Register-ScheduledTask -TaskName "Deprecio price alerts" -Action $action -Trigger $trigger -RunLevel Highest
-```
-
-Перед регистрацией задайте `DEPRECIO_BOT_TOKEN` в окружении пользователя или
-используйте `.env`; лимит одной проверки настраивается через
-`DEPRECIO_ALERT_CHECK_TIMEOUT_SEC` (по умолчанию 60 секунд).
+Лимит одной проверки настраивается через `DEPRECIO_ALERT_CHECK_TIMEOUT_SEC`
+(по умолчанию 60 секунд).
 
 ### Сбор снимков истории цен
 
@@ -208,18 +214,61 @@ deprecio harvest-all --source avito
 deprecio harvest-all --dry-run
 ```
 
-Снимки сохраняются в `data/price_history.db`. Повторный запуск для той же модели,
+Снимки сохраняются в `.state/price_history.db` (или в `DEPRECIO_STATE_DIR`). Повторный запуск для той же модели,
 источника и даты заменяет существующий снимок; `--dry-run` выполняет сбор без записи.
+
+### Бесплатный импорт объявлений Avito
+
+Если автоматический источник недоступен, соберите CSV с активными объявлениями и
+импортируйте их локально. Шаблон колонок: [`data/templates/avito-listings.csv`](data/templates/avito-listings.csv).
+Обязательны `model_id` (точный ID из каталога), `listing_id`, `title`, `price_rub`,
+`url` и `condition`. Состояние указывается как `LIKE_NEW`, `EXCELLENT`, `GOOD`,
+`DEFECTIVE` или `FOR_PARTS`; новые и неуточнённые лоты не принимаются. Ссылки
+должны вести на `https://avito.ru`, а цена — быть фактической ценой объявления в рублях.
+
+Сначала проверьте CSV без записи, затем выполните импорт:
+
+```powershell
+.venv/Scripts/python.exe -m deprecio.cli.main import-avito-csv .\offers.csv --dry-run
+.venv/Scripts/python.exe -m deprecio.cli.main import-avito-csv .\offers.csv
+```
+
+Импорт заменяет текущий снимок у каждой модели, перечисленной в файле, чтобы старые
+предложения не смешивались с новой выборкой. После импорта API сайта использует
+эти цены без сетевого запроса. Если Telegram-бот уже запущен, перезапустите его,
+чтобы сбросить кэш в памяти.
+
+### Подержанные предложения магазинов
+
+`deprecio harvest-used-offers` находит смартфоны через публичные sitemap Podlovi,
+проверяет страницы уценки и выбирает только предложения с явным статусом
+`UsedCondition`. Данные хранятся отдельно от статистики частных объявлений.
+`used-offer-worker` повторяет сбор раз в сутки; Docker Compose запускает его
+отдельным сервисом. Интервал задаётся через
+`DEPRECIO_USED_OFFER_INTERVAL_SEC` (минимум один час).
+
+Сбор уважает `robots.txt`, читает только объявленные sitemap и карточки товара без
+поисковых параметров, не более двух карточек на модель за цикл. Охват ограничен
+моделями, однозначно сопоставленными с каталогом Deprecio и найденными в sitemap.
+API:
+`GET /api/v1/analytics/devices/{model_id}/used-offers`.
 
 ## Запуск через Docker
 
-Создайте `.env`, затем соберите и запустите сервис:
+Создайте `.env` из `.env.example`. Для сайта запустите только API — токен Telegram не нужен:
 
 ```bash
-docker compose up --build
+docker compose up --build api
 ```
 
-`Dockerfile` собирает production-образ на Python 3.11, копирует пакет и `data/`, а контейнер запускает `python -m deprecio.bot.main`. Compose передаёт настройки из `.env` и сохраняет кэш в volume `deprecio-cache`.
+Откройте `http://localhost:8000/`. Чтобы запустить ещё Telegram-бота и фоновые сборщики,
+укажите `DEPRECIO_BOT_TOKEN` и запустите нужные сервисы:
+
+```bash
+docker compose up --build api bot alert-worker used-offer-worker
+```
+
+`Dockerfile` собирает production-образ на Python 3.11. Compose хранит состояние и кэш в отдельных постоянных volumes.
 
 ## Единая локальная проверка
 
@@ -238,16 +287,17 @@ docker build --target runtime -t deprecio:local .
 
 ### Репозитории (GitHub / GitVerse)
 
-Синхронизация с удалёнными репозиториями:
+Для задачи создавайте короткую ветку с названием по проекту, например `feature/catalog-search` или `fix/market-cache`. Открывайте PR в GitHub и используйте **Squash and merge**. GitVerse обновляйте вручную после merge в GitHub:
 
-```bash
-git push origin main
+```powershell
+git switch main
+git pull --ff-only origin main
 git push gitverse main
 ```
 
 ### Избранное Telegram
 
-При запуске бот создаёт `data/favorites.db` (SQLite) с таблицей `favorites`: `user_id`, `model_id`, `created_at`; первичный ключ пары `user_id/model_id` предотвращает дубли. Данные принадлежат Telegram `user_id`, без отдельной авторизации. Команда `/favorites` и кнопка меню показывают максимум 10 записей на страницу с навигацией. FSM и тексты сообщений в это хранилище не записываются.
+При запуске бот создаёт `.state/favorites.db` (SQLite) с таблицей `favorites`: `user_id`, `model_id`, `created_at`; первичный ключ пары `user_id/model_id` предотвращает дубли. Данные принадлежат Telegram `user_id`, без отдельной авторизации. Команда `/favorites` и кнопка меню показывают максимум 10 записей на страницу с навигацией. FSM и тексты сообщений в это хранилище не записываются.
 
 ## Лицензия
 

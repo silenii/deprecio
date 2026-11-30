@@ -2,13 +2,10 @@
 
 import pytest
 from deprecio.core.fuzzy_search import (
-    BRAND_TRANSLIT,
     calculate_match_score,
-    extract_model_numbers,
     fuzzy_search_devices,
     normalize_search_text,
 )
-from deprecio.models.device import Device
 from deprecio.providers import CachedSpecsProvider
 
 

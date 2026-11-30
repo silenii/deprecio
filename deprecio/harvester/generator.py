@@ -1,13 +1,16 @@
 """Realistic Secondary Market Listing and Snapshot Generator for Avito."""
 
 import json
+import os
 import random
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from typing import List, Optional
 
 from deprecio.models.device import Device, EditionType
 from deprecio.models.listing import ItemCondition, ListingBundle, MarketPlatform, SecondaryListing
+from deprecio.paths import snapshot_directory
 
 CITIES = [
     "Москва", "Санкт-Петербург", "Новосибирск", "Екатеринбург", "Казань",
@@ -22,6 +25,15 @@ US_KEYWORDS = ["USA", "Американец", "eSIM only", "LL/A"]
 
 class SnapshotGenerator:
     """Генератор реалистичных снапшотов объявлений Авито для аналитики вторичного рынка."""
+
+    @staticmethod
+    def _snapshot_path(model_id: str, base_dir: Optional[Path] = None) -> Path:
+        directory = base_dir or snapshot_directory()
+        path = directory / f"{model_id}.json"
+        legacy_path = Path("data/snapshots") / f"{model_id}.json"
+        if base_dir is None and not path.exists() and legacy_path.exists():
+            return legacy_path
+        return path
 
     @classmethod
     def generate_listings(cls, device: Device, count: int = 35) -> List[SecondaryListing]:
@@ -165,13 +177,23 @@ class SnapshotGenerator:
         base_dir: Optional[Path] = None,
     ) -> Path:
         """Сохраняет снапшот объявлений в формате JSON."""
-        save_dir = base_dir or Path("data/snapshots")
+        save_dir = base_dir or snapshot_directory()
         save_dir.mkdir(parents=True, exist_ok=True)
         file_path = save_dir / f"{device.model_id}.json"
 
         data = [item.model_dump(mode="json") for item in listings]
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{device.model_id}.", suffix=".tmp", dir=save_dir
+        )
+        temporary_path = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary_path, file_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
         return file_path
 
@@ -182,15 +204,21 @@ class SnapshotGenerator:
         base_dir: Optional[Path] = None,
     ) -> Optional[List[SecondaryListing]]:
         """Загружает существующий снапшот объявлений по model_id."""
-        save_dir = base_dir or Path("data/snapshots")
-        file_path = save_dir / f"{model_id}.json"
+        file_path = cls._snapshot_path(model_id, base_dir)
         if not file_path.exists():
             return None
 
         try:
             with open(file_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return [SecondaryListing(**item) for item in data]
+                listings = [SecondaryListing(**item) for item in data]
+                if any(
+                    listing.listing_id.startswith(f"avito-{model_id}-")
+                    and listing.url.endswith(f"/item/{listing.listing_id}")
+                    for listing in listings
+                ):
+                    return None
+                return listings
         except Exception:
             return None
 
@@ -204,9 +232,8 @@ class SnapshotGenerator:
         """Возвращает True если снапшот существует и свежее ttl_hours."""
         from datetime import datetime, timedelta
 
-        save_dir = base_dir or Path("data/snapshots")
-        file_path = save_dir / f"{model_id}.json"
-        if not file_path.exists():
+        file_path = cls._snapshot_path(model_id, base_dir)
+        if not file_path.exists() or cls.load_snapshot(model_id, base_dir=base_dir) is None:
             return False
         age = datetime.now() - datetime.fromtimestamp(file_path.stat().st_mtime)
         return age < timedelta(hours=ttl_hours)
