@@ -18,6 +18,7 @@ def test_product_matching_and_memory_parsing(sample_device):
     assert podlovi._normalise("Xiaomi 14+ — ЗЕЛЁНЫЙ") == "xiaomi 14 plus зеленый"
     assert podlovi._matches_device("Смартфон Xiaomi 14 12/256GB", sample_device)
     assert not podlovi._matches_device("Смартфон Xiaomi 14 Pro", sample_device)
+    assert not podlovi._matches_device("Подборка 14: Xiaomi 14 Pro", sample_device)
     assert podlovi._memory_from_url("https://podlovi.ru/m/12-256-gb/") == "12/256 ГБ"
     assert podlovi._memory_from_url("https://podlovi.ru/m/xiaomi-14-256gb/") == "256 ГБ"
     assert podlovi._memory_from_url("https://podlovi.ru/m/xiaomi-14/") is None
@@ -50,7 +51,7 @@ def test_sitemap_parsing_accepts_only_same_host_product_pages(sample_device):
     pages = podlovi._sitemap_pages([sitemap], [sample_device])
 
     assert pages[sample_device.model_id] == [
-        (" m xiaomi 14 256gb ", "https://podlovi.ru/m/xiaomi-14-256gb/", "256 ГБ")
+        (sample_device.name, "https://podlovi.ru/m/xiaomi-14-256gb/", "256 ГБ")
     ]
 
 
@@ -78,6 +79,7 @@ def test_used_offer_parser_filters_jsonld_and_normalizes_store_offers(sample_dev
     }
     html = (
         '<script type="application/ld+json">not json</script>'
+        '<script type="application/ld+json">[]</script>'
         '<script type="application/ld+json">{"@type":"Offer"}</script>'
         f'<script type="application/ld+json">{json.dumps(product)}</script>'
     )

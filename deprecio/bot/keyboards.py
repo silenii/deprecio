@@ -14,6 +14,7 @@ def get_main_menu_keyboard() -> ReplyKeyboardMarkup:
             KeyboardButton(text="⭐ Избранное"),
         ],
         [
+            KeyboardButton(text="🏷 Смартфоны б/у"),
             KeyboardButton(text="⚖️ Версии CN vs EAC"),
             KeyboardButton(text="ℹ️ Как это работает?"),
         ],

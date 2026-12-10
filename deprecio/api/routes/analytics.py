@@ -4,9 +4,10 @@ import inspect
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 
 from deprecio.api.dependencies import get_specs_provider, get_store_offer_repository
-from deprecio.store_offers import SQLiteStoreOfferRepository
+from deprecio.store_offers import SQLiteStoreOfferRepository, StoreOfferSummary
 from deprecio.api.models import (
     AnalogResponse,
     AnalyticsDeviceResponse,
@@ -23,6 +24,24 @@ from deprecio.providers.exceptions import DeviceNotFoundError, MarketDataUnavail
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 Provider = Annotated[BaseSpecsProvider, Depends(get_specs_provider)]
+
+
+class UsedOfferCatalogResponse(BaseModel):
+    results: list[StoreOfferSummary]
+    next_offset: int | None
+
+
+@router.get("/used-offers", response_model=UsedOfferCatalogResponse)
+def browse_used_offers(
+    repository: Annotated[SQLiteStoreOfferRepository, Depends(get_store_offer_repository)],
+    budget_rub: Annotated[int | None, Query(ge=1, le=10_000_000)] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 12,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+) -> UsedOfferCatalogResponse:
+    offers = repository.browse(budget_rub=budget_rub, limit=limit + 1, offset=offset)
+    return UsedOfferCatalogResponse(
+        results=offers[:limit], next_offset=offset + limit if len(offers) > limit else None,
+    )
 
 
 async def _market(provider: BaseSpecsProvider, device: Device) -> MarketStatsResponse | None:

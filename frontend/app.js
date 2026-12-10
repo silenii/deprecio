@@ -119,6 +119,7 @@ function renderReportControls(modelId) {
 
 function renderUsedStoreOffers(data) {
   const offers = data.offers || [];
+  if (data.error) return '<section class="panel"><h3>Подержанные предложения магазинов</h3><p class="muted">Не удалось загрузить предложения магазинов.</p></section>';
   if (!offers.length) return '<section class="panel"><h3>Подержанные предложения магазинов</h3><p class="muted">Свежих предложений с подтверждённым статусом б/у пока нет. Каталог обновляется фоновым сборщиком.</p></section>';
   const groups = new Map();
   offers.forEach((offer) => {
@@ -126,8 +127,10 @@ function renderUsedStoreOffers(data) {
     groups.set(key, [...(groups.get(key) || []), offer]);
   });
   const summaries = [...groups].map(([memory, items]) => {
-    const stats = summarizeOffers(items);
-    return `<tr><td>${escapeHtml(memory)}</td><td>${items.length}</td><td>${money(stats.median)}</td><td>${money(stats.min)} – ${money(stats.max)}</td></tr>`;
+    const prices = items.map((item) => item.price_rub).sort((a, b) => a - b);
+    const middle = Math.floor(prices.length / 2);
+    const median = prices.length % 2 ? prices[middle] : (prices[middle - 1] + prices[middle]) / 2;
+    return `<tr><td>${escapeHtml(memory)}</td><td>${items.length}</td><td>${money(median)}</td><td>${money(prices[0])} – ${money(prices.at(-1))}</td></tr>`;
   }).join('');
   const rows = offers.map((offer) => `<tr><td>${escapeHtml(offer.merchant)}</td><td>${escapeHtml(offer.memory_configuration || 'Не указана')}</td><td>${escapeHtml(offer.condition)}</td><td>${money(offer.price_rub)}</td><td><a href="${escapeHtml(offer.seller_url)}" target="_blank" rel="noopener noreferrer">Магазин</a> · <a href="${escapeHtml(offer.product_url)}" target="_blank" rel="noopener noreferrer">Podlovi</a></td></tr>`).join('');
   const newest = offers.map((offer) => Date.parse(offer.observed_at)).filter(Number.isFinite).sort((a, b) => b - a)[0];
@@ -169,7 +172,7 @@ async function showDevice(id, updateUrl = true) {
     const [device, history, usedOffers, market] = await Promise.all([
       api(`/devices/${encodeURIComponent(id)}`),
       api(`/devices/${encodeURIComponent(id)}/price-history?limit=12`).catch(() => ({ chart: [] })),
-      api(`/analytics/devices/${encodeURIComponent(id)}/used-offers`).catch(() => ({ offers: [] })),
+      api(`/analytics/devices/${encodeURIComponent(id)}/used-offers`).catch(() => ({ error: true })),
       api(`/analytics/devices/${encodeURIComponent(id)}/market`).catch((error) => ({ error: error.message }))
     ]);
     renderDevice(device, history, usedOffers, market);
@@ -178,6 +181,49 @@ async function showDevice(id, updateUrl = true) {
     $('device-error').textContent = error.message;
     $('device-error').hidden = false;
     $('device-content').innerHTML = '';
+  }
+}
+
+let usedBudget = '';
+let usedOffset = null;
+let usedRequest;
+
+async function loadUsedOffers(offset = 0) {
+  usedRequest?.abort();
+  const request = new AbortController();
+  usedRequest = request;
+  const params = new URLSearchParams({ offset });
+  if (usedBudget) params.set('budget_rub', usedBudget);
+  const results = $('used-results');
+  if (!offset) {
+    results.replaceChildren();
+    $('used-more').hidden = true;
+  }
+  $('used-more').disabled = true;
+  $('used-status').textContent = 'Загрузка предложений…';
+  try {
+    const data = await api(`/analytics/used-offers?${params}`, { signal: request.signal });
+    if (request.signal.aborted) return;
+    for (const offer of data.results) {
+      const card = document.createElement('article');
+      card.className = 'result-card-wrap';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'result-card';
+      button.innerHTML = `<h3>${escapeHtml(offer.product_name)}</h3><strong>от ${money(offer.min_price_rub)}</strong><p>Предложений: ${number(offer.offers_count)}</p>`;
+      button.addEventListener('click', () => showDevice(offer.model_id));
+      card.append(button);
+      results.append(card);
+    }
+    usedOffset = data.next_offset;
+    $('used-more').hidden = usedOffset == null;
+    $('used-status').textContent = results.children.length
+      ? `Показано моделей: ${number(results.children.length)}`
+      : 'Свежих предложений по этим условиям пока нет.';
+  } catch (error) {
+    if (!request.signal.aborted) $('used-status').textContent = error.message;
+  } finally {
+    if (request === usedRequest) $('used-more').disabled = false;
   }
 }
 
@@ -218,8 +264,17 @@ async function init() {
 }
 
 $('search-form').addEventListener('submit', (event) => { event.preventDefault(); search($('search-input').value.trim()); });
+$('used-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  usedBudget = $('used-budget').value;
+  loadUsedOffers();
+});
+$('used-more').addEventListener('click', () => {
+  if (usedOffset != null) loadUsedOffers(usedOffset);
+});
 $('recommendation-form').addEventListener('submit', (event) => { event.preventDefault(); recommend(); });
 $('compare-selected').addEventListener('click', () => compareModels());
 $('share-button').addEventListener('click', async () => { await navigator.clipboard?.writeText(location.href); $('share-button').textContent = 'Ссылка скопирована'; });
 window.addEventListener('popstate', init);
 init();
+loadUsedOffers();

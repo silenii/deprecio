@@ -32,14 +32,15 @@ def _normalise(value: str) -> str:
 
 def _matches_device(product_name: str, device: Device) -> bool:
     title, model = _normalise(product_name), _normalise(device.name)
-    if not model or not re.search(rf"(?:^| ){re.escape(model)}(?:$| )", title):
+    if not model:
+        return False
+    match = re.search(rf"(?:^| ){re.escape(model)}(?:$| )", title)
+    if not match:
         return False
     # Don't map a base model to its Pro/Ultra/Plus sibling (or vice versa).
-    model_tokens = model.split()
-    title_tokens = title.split()
-    index = title_tokens.index(model_tokens[-1]) + 1
+    suffix = title[match.end():].split()
     qualifiers = {"pro", "plus", "ultra", "max", "mini", "fe", "edge", "lite"}
-    return not (index < len(title_tokens) and title_tokens[index] in qualifiers)
+    return not (suffix and suffix[0] in qualifiers)
 
 
 def _memory_from_url(url: str) -> str | None:
@@ -86,7 +87,7 @@ def _sitemap_pages(documents: list[bytes], devices: list[Device]) -> dict[str, l
             title = unquote(parsed.path).replace("-", " ").replace("/", " ")
             matched = [device for device in devices if _matches_device(title, device)]
             if len(matched) == 1:
-                _add_product(pages, matched[0].model_id, title, url)
+                _add_product(pages, matched[0].model_id, matched[0].name, url)
     return pages
 
 
@@ -100,11 +101,15 @@ def _used_offers(html: str, model_id: str, product_name: str, product_url: str,
             data = json.loads(script.string or script.get_text())
         except (json.JSONDecodeError, TypeError):
             continue
-        if data.get("@type") != "Product":
+        if not isinstance(data, dict) or data.get("@type") != "Product":
             continue
         aggregate = data.get("offers", {})
         entries = aggregate.get("offers", []) if isinstance(aggregate, dict) else []
+        if not isinstance(entries, list):
+            continue
         for entry in entries:
+            if not isinstance(entry, dict):
+                continue
             condition = entry.get("itemCondition")
             if isinstance(condition, dict):
                 condition = condition.get("@id", condition.get("url"))

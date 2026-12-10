@@ -1,13 +1,37 @@
 """Base command handlers for /start, /help, and educational guides."""
 
 from aiogram import F, Router
-from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from deprecio.bot.keyboards import get_back_keyboard, get_main_menu_keyboard
+from deprecio.store_offers import SQLiteStoreOfferRepository
 from .safety import log_user_action
 
 router = Router(name="base_router")
+
+
+@router.message(Command("used"))
+@router.message(F.text == "🏷 Смартфоны б/у")
+async def handle_used_offers(message: Message, command: CommandObject | None = None) -> None:
+    budget = None
+    if command and command.args:
+        value = "".join(command.args.split())
+        if not (value.isascii() and value.isdecimal() and len(value) <= 8 and 0 < int(value) <= 10_000_000):
+            await message.answer("Укажите бюджет в рублях. Например, /used 40000.")
+            return
+        budget = int(value)
+    offers = SQLiteStoreOfferRepository().browse(budget_rub=budget, limit=8)
+    if not offers:
+        await message.answer("Свежих предложений магазинов по этому запросу пока нет.")
+        return
+    lines = ["Подержанные смартфоны в магазинах (наблюдения за 7 дней)"]
+    for offer in offers:
+        price = f"{offer.min_price_rub:,.0f}".replace(",", " ")
+        name = " ".join(offer.product_name.split())[:100]
+        lines.append(f"• {name} — от {price} ₽")
+    lines.append("Для деталей отправьте название модели. Фильтр по сумме: /used 40000.")
+    await message.answer("\n".join(lines), parse_mode=None)
 
 
 @router.message(CommandStart())
