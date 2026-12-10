@@ -240,6 +240,8 @@ button:active { transform: translateY(1px); }
 .recommendation-form input, .recommendation-form select, .report-controls select { width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid #dbe3d9; border-radius: 9px; background: #fff; color: var(--ink); }
 .recommendation-form input:focus, .recommendation-form select:focus, .report-controls select:focus { border-color: #abc885; outline: 3px solid rgb(169 217 70 / 15%); }
 .recommendation-form button { min-height: 44px; padding: 0 18px; border-radius: 9px; font-size: 12px; }
+#used-results strong { display: block; margin: 8px 0; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+#used-more { margin-top: 16px; }
 .comparison { width: 100%; margin-top: 18px; border-collapse: collapse; border-radius: 12px; background: #fff; font-size: 13px; overflow: hidden; }
 .comparison th, .comparison td { padding: 13px 14px; border-bottom: 1px solid var(--line); text-align: left; }
 .comparison th { background: #f4f7f1; color: #68766e; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }

@@ -6,7 +6,7 @@
   <meta name="description" content="Аналитика остаточной стоимости смартфонов">
   <title>Deprecio — аналитика смартфонов</title>
   <link rel="icon" type="image/svg+xml" href="/frontend/favicon.svg">
-  <link rel="stylesheet" href="/frontend/styles.css?v=7">
+  <link rel="stylesheet" href="/frontend/styles.css?v=8">
 </head>
 <body>
   <header class="topbar">
@@ -16,6 +16,7 @@
     </a>
     <nav class="topnav" aria-label="Основная навигация">
       <a href="#search-section">Каталог</a>
+      <a href="#used-section">Б/у в магазинах</a>
       <a href="#recommendation-section">Подбор</a>
     </nav>
     <span class="api-status" id="api-status" aria-live="polite"><i></i> API: проверка</span>
@@ -44,6 +45,18 @@
       <div id="compare-result"></div>
     </section>
 
+    <section id="used-section" class="recommendation-section" aria-labelledby="used-title">
+      <div class="section-heading"><h2 id="used-title">Подержанные смартфоны в магазинах</h2></div>
+      <p class="muted">Цены Podlovi за последние 7 дней. Наличие и итоговую стоимость уточняйте у продавца.</p>
+      <form id="used-form" class="recommendation-form">
+        <label for="used-budget">Бюджет до, ₽<input id="used-budget" type="number" inputmode="numeric" min="1" max="10000000" step="1"></label>
+        <button type="submit">Показать предложения</button>
+      </form>
+      <p id="used-status" class="message" role="status"></p>
+      <div id="used-results" class="result-grid"></div>
+      <button id="used-more" class="secondary" type="button" hidden>Показать ещё</button>
+    </section>
+
     <section id="recommendation-section" class="recommendation-section" aria-labelledby="recommendation-title">
       <div class="section-heading"><div><p class="eyebrow">ПОДБОР</p><h2 id="recommendation-title">Рекомендации по бюджету</h2></div></div>
       <form id="recommendation-form" class="recommendation-form">
@@ -63,6 +76,6 @@
     </section>
   </main>
   <footer class="site-footer"><a class="brand" href="/">Deprecio</a><span>Решения о покупке — с опорой на данные.</span></footer>
-  <script src="/frontend/app.js?v=13" defer></script>
+  <script src="/frontend/app.js?v=14" defer></script>
 </body>
 </html>
